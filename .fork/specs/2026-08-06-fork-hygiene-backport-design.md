@@ -159,16 +159,46 @@ Sub-proyek ini dianggap selesai bila **semua** terpenuhi:
 4. `git remote` → hanya `upstream`
 5. `.fork/tools/upstream-diff.sh` jalan dan menghasilkan 3 daftar tanpa error
 6. `make build LOCAL=1` tetap sukses (env: `USE_INFISICAL=0`, `npm_config_cache`, Node 22.12.0)
-7. Data existing tetap utuh: 1 provider, 1 key, 23 log, 69 migration
+7. Data existing tetap utuh: 1 provider, 1 key, 69 migration, 29 log
+8. **Isolasi log store terbukti.** Kirim satu request, lalu bandingkan:
+   `data/logs.db` harus bertambah, `~/.config/bifrost/logs.db` harus **tetap**.
+
+   Kriteria #7 sendirian memberi rasa aman palsu. Angka log yang stabil bisa berarti
+   dua hal yang berlawanan: datanya aman, atau file itu tidak pernah ditulis sama
+   sekali. Cek yang tidak bisa gagal bukan cek. Kriteria #8 memaksa pembuktian arah
+   tulisan, bukan hanya kelestarian angka.
 
 ## Batasan
 
-- Semua operasi **lokal**. Tidak ada `push`, tidak membuat repo remote, tidak mengubah
-  `~/.config/bifrost`. Kalau nanti fork mau disimpan ke GitHub sendiri, itu keputusan
-  terpisah dan ditanyakan lebih dulu.
+- Semua operasi **lokal**. Tidak ada `push`, tidak membuat repo remote. Kalau nanti fork
+  mau disimpan ke GitHub sendiri, itu keputusan terpisah dan ditanyakan lebih dulu.
 - Tidak menyentuh kode aplikasi (Go maupun UI).
 - Tidak menaikkan versi ke v1.6.8. Kenaikan itu direncanakan sebagai **latihan backport
   pertama** memakai workflow ini, setelah sub-proyek A selesai.
+
+### Koreksi: `~/.config/bifrost` sempat tertulis
+
+Rencana awal menyatakan `~/.config/bifrost` tidak akan disentuh. **Itu tidak terpenuhi.**
+
+Penyebabnya: baris di tabel `config_log_store` menyimpan **path absolut** ke
+`~/.config/bifrost/logs.db`. Path tersimpan itu menang atas flag `-app-dir`, jadi
+meskipun server dijalankan dengan app-dir `data/`, plugin logging tetap menulis ke file
+lama. Request pengujian menambah 6 baris log di sana (23 → 29).
+
+Tidak ada data yang hilang — terverifikasi log asli adalah **superset murni** dari salinan
+fork (nol baris di fork yang tak ada di asli). Penanganannya:
+
+1. `logs.db` asli (29 baris, superset) dipindah ke `data/logs.db`
+2. Baris `config_log_store` dihapus, sehingga path kembali diturunkan dari `-app-dir`
+   (lihat `transports/bifrost-http/lib/config.go:777`)
+3. Terverifikasi: request baru menambah `data/logs.db` (29 → 30) sementara
+   `~/.config/bifrost/logs.db` tetap 29
+
+Pelajaran yang mengubah desain: **flag `-app-dir` bukan jaminan isolasi** kalau ada path
+absolut tersimpan di dalam config store. Karena itu kriteria verifikasi #8 ditambahkan —
+mengukur arah tulisan, bukan hanya kelestarian angka.
+
+`config.db` asli tidak pernah ditulis (mtime tetap, WAL 0 byte).
 
 ## Catatan environment
 
