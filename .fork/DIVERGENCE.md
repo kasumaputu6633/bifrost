@@ -41,20 +41,39 @@ git diff --name-only fork-base..main -- . ':(exclude).fork'
 
 ## Daftar penyimpangan
 
-### Belum ada
+### 1. `transports/Dockerfile.local` — tambah `modelcatalogresolver` ke `go work use`
 
-Per 2026-08-06, sub-proyek A hanya **menambah** `.fork/` dan tidak mengubah satu pun
-file upstream. Divergensi masih nol.
+**Tanggal:** 2026-08-06
+**Ukuran:** +1 baris
 
-Penambahan (bukan penyimpangan):
+Daftar `go work use` di `Dockerfile.local` ketinggalan satu module:
+`plugins/modelcatalogresolver` ada di `plugins/` tetapi tidak terdaftar, padahal
+`transports/` mengimpornya di 3 file (`server/plugins.go:14`,
+`handlers/realtime_client_secrets.go:14`, `handlers/webrtc_realtime.go:18`).
+
+Tanpa perbaikan ini build tetap sukses — Go menarik `v1.0.7` dari registry sesuai
+`transports/go.mod:24`. Justru itu masalahnya: kalau kita memodifikasi plugin tersebut,
+perubahannya diabaikan **secara senyap** di image Docker sementara build lokal tampak
+benar.
+
+Ini bug upstream, bukan preferensi kita. Saat backport, kalau upstream memperbaikinya
+sendiri, penyimpangan ini bisa dihapus.
+
+**Pelajaran umum:** daftar `go work use` di `Dockerfile.local` bersifat hardcoded. Setiap
+module baru di `plugins/` (termasuk `identitymask` nanti) **wajib** ditambahkan ke sana,
+kalau tidak build Docker akan berbeda perilaku dari build lokal.
+
+## Penambahan (bukan penyimpangan)
 
 | Path | Isi |
 |---|---|
 | `.fork/specs/` | design doc per sub-proyek |
 | `.fork/tools/bootstrap.sh` | setup ulang `.git/info/exclude` (idempoten) |
 | `.fork/tools/upstream-diff.sh` | analisis tabrakan backport |
+| `.fork/docker-compose.yml` | menjalankan build produksi di laptop |
 | `.fork/BACKPORT.md` | log adopsi upstream |
 | `.fork/DIVERGENCE.md` | file ini |
+| `transports/Dockerfile.local.dockerignore` | file baru; BuildKit memakai konvensi `<dockerfile>.dockerignore` sehingga `.dockerignore` upstream tidak perlu diedit. Mengecualikan `data/` (berisi API key, di-mount sebagai volume), `.npm-cache/`, `.fork/` |
 
 ## Divergensi yang sudah diketahui akan datang
 

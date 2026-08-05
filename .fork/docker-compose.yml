@@ -1,0 +1,87 @@
+# Compose untuk menjalankan build produksi fork di laptop.
+#
+# CATATAN: ini BUKAN mode hot-reload. Kode sudah dibekukan ke dalam binary saat
+# image dibangun, jadi tiap perubahan kode perlu rebuild image. Untuk iterasi
+# cepat pakai `make dev` (UI :3000 + API :8080, auto-reload).
+#
+# Gunanya file ini: memvalidasi konfigurasi deployment sebelum naik ke VPS.
+# Kalau jalan di sini, kemungkinan besar jalan di server.
+#
+# Pakai (dari root repo):
+#   make docker-image LOCAL=1                          # atau lihat bootstrap notes
+#   docker compose -f .fork/docker-compose.yml up -d
+#   docker compose -f .fork/docker-compose.yml logs -f
+#   docker compose -f .fork/docker-compose.yml down
+#
+# LOCAL=1 WAJIB saat build. Tanpa itu Dockerfile default dipakai, Go menarik
+# module dari registry, dan modifikasi fork TIDAK ikut — build tetap sukses,
+# jadi kegagalannya senyap.
+#
+# ────────────────────────────────────────────────────────────────────────────
+# JANGAN menulis ke data/*.db selagi container jalan
+# ────────────────────────────────────────────────────────────────────────────
+# `docker compose stop` mengirim SIGTERM lalu LANGSUNG KEMBALI — dia tidak
+# menunggu proses benar-benar berhenti. Bifrost masih meng-checkpoint WAL
+# beberapa detik setelahnya. Menulis ke db pada jendela itu (mis. `sqlite3 ...
+# DELETE`) membuat dua penulis mengubah file yang sama, dan halaman header
+# SQLite bisa ter-nol → "file is not a database".
+#
+# Ini sudah pernah terjadi dan merusak config.db (dipulihkan dari backup).
+#
+# Prosedur yang benar — verifikasi berhenti, jangan hanya `sleep`:
+#
+#   docker compose -f .fork/docker-compose.yml down
+#   until [ -z "$(docker ps -q --filter name=bifrost-fork)" ]; do sleep 1; done
+#   sqlite3 data/config.db "PRAGMA integrity_check;"   # pastikan ok dulu
+#   # baru boleh menulis
+#
+# Untuk sekadar MEMBACA saat container jalan, pakai mode read-only:
+#   sqlite3 "file:data/logs.db?mode=ro" "SELECT COUNT(*) FROM logs;"
+#
+# Catatan: plugin logging memakai batch writer (batch_interval=5s), jadi entri
+# baru bisa telat muncul beberapa detik. Angka yang belum naik belum tentu
+# berarti gagal.
+
+services:
+  bifrost:
+    image: bifrost-fork:dev
+    container_name: bifrost-fork
+    restart: unless-stopped
+
+    ports:
+      # Terikat ke 127.0.0.1 saja — di laptop tidak ada alasan
+      # mengekspos gateway ini ke seluruh jaringan lokal.
+      - "127.0.0.1:8080:8080"
+
+    environment:
+      APP_PORT: "8080"
+      APP_HOST: "0.0.0.0"   # 0.0.0.0 di dalam container; isolasi ditangani port binding di atas
+      APP_DIR: "/app/data"
+      LOG_LEVEL: "info"
+      LOG_STYLE: "pretty"
+
+      # Batas memori Go. Disetel ~90% dari limit container di bawah.
+      GOMEMLIMIT: "1800MiB"
+
+    volumes:
+      # Data existing: config.db (provider + API keys) dan logs.db.
+      # Di-mount, bukan dibekukan ke image — itu sebabnya data/ masuk
+      # Dockerfile.local.dockerignore.
+      - ../data:/app/data
+
+    # Entrypoint upstream menjalankan chown pada APP_DIR. Menjalankan sebagai
+    # UID:GID host membuat file yang dibuat container tetap dimiliki user host,
+    # sehingga sqlite3 di host tetap bisa membaca db tanpa sudo.
+    user: "${DOCKER_UID:-501}:${DOCKER_GID:-20}"
+
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+
+    deploy:
+      resources:
+        limits:
+          memory: 2G
