@@ -9,12 +9,14 @@ import (
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/plugins/compat"
 	"github.com/maximhq/bifrost/plugins/governance"
+	"github.com/maximhq/bifrost/plugins/identitymask"
 	"github.com/maximhq/bifrost/plugins/logging"
 	"github.com/maximhq/bifrost/plugins/maxim"
 	"github.com/maximhq/bifrost/plugins/modelcatalogresolver"
 	"github.com/maximhq/bifrost/plugins/otel"
 	"github.com/maximhq/bifrost/plugins/prompts"
 	"github.com/maximhq/bifrost/plugins/semanticcache"
+	"github.com/maximhq/bifrost/plugins/systemguard"
 	"github.com/maximhq/bifrost/plugins/telemetry"
 	"github.com/maximhq/bifrost/transports/bifrost-http/handlers"
 	"github.com/maximhq/bifrost/transports/bifrost-http/lib"
@@ -124,6 +126,28 @@ func loadBuiltinPlugin(ctx context.Context, name string, pluginConfig any, bifro
 
 	case modelcatalogresolver.PluginName:
 		return modelcatalogresolver.Init(bifrostConfig.ModelCatalog, logger)
+
+	case identitymask.PluginName:
+		imConfig := identitymask.Config{StripExtraFields: true, MaskModel: true, MaskOwnedBy: true}
+		if pluginConfig != nil {
+			parsed, err := MarshalPluginConfig[identitymask.Config](pluginConfig)
+			if err != nil {
+				return nil, fmt.Errorf("failed to marshal identitymask plugin config: %w", err)
+			}
+			imConfig = *parsed
+		}
+		return identitymask.Init(imConfig, logger)
+
+	case systemguard.PluginName:
+		sgConfig := systemguard.Config{}
+		if pluginConfig != nil {
+			parsed, err := MarshalPluginConfig[systemguard.Config](pluginConfig)
+			if err != nil {
+				return nil, fmt.Errorf("failed to marshal systemguard plugin config: %w", err)
+			}
+			sgConfig = *parsed
+		}
+		return systemguard.Init(sgConfig, logger)
 
 	default:
 		return nil, fmt.Errorf("unknown built-in plugin: %s", name)
@@ -273,6 +297,36 @@ func (s *BifrostHTTPServer) loadBuiltinPlugins(ctx context.Context) error {
 	// including post_builtin ones like the enterprise load balancer (which would otherwise run
 	// after this builtin and never get a chance to pick the provider first).
 	s.Config.SetPluginOrderInfo(modelcatalogresolver.PluginName, schemas.Ptr(schemas.PluginPlacementPostBuiltin), schemas.Ptr(math.MaxInt))
+
+	// 10. IdentityMask — masks upstream provider identity from public /v1/* responses.
+	// Runs as pre_builtin so its post-hook is the last transform before data hits the wire.
+	// This is a fork addition; not present in upstream.
+	identitymaskConfig := s.getPluginConfig(identitymask.PluginName)
+	var imPluginConfig any
+	if identitymaskConfig != nil {
+		imPluginConfig = identitymaskConfig.Config
+	}
+	if identitymaskConfig == nil || identitymaskConfig.Enabled {
+		s.registerPluginWithStatus(ctx, identitymask.PluginName, nil, imPluginConfig, false)
+	} else {
+		s.markPluginDisabled(identitymask.PluginName)
+	}
+	s.Config.SetPluginOrderInfo(identitymask.PluginName, schemas.Ptr(schemas.PluginPlacementPreBuiltin), schemas.Ptr(1))
+
+	// 11. SystemGuard — injects system guard prompt for Virtual Key requests.
+	// Runs as pre_builtin so PreLLMHook executes early (before governance post-hooks).
+	// This is a fork addition; not present in upstream.
+	systemguardConfig := s.getPluginConfig(systemguard.PluginName)
+	var sgPluginConfig any
+	if systemguardConfig != nil {
+		sgPluginConfig = systemguardConfig.Config
+	}
+	if systemguardConfig == nil || systemguardConfig.Enabled {
+		s.registerPluginWithStatus(ctx, systemguard.PluginName, nil, sgPluginConfig, false)
+	} else {
+		s.markPluginDisabled(systemguard.PluginName)
+	}
+	s.Config.SetPluginOrderInfo(systemguard.PluginName, schemas.Ptr(schemas.PluginPlacementPreBuiltin), schemas.Ptr(2))
 
 	return nil
 }
