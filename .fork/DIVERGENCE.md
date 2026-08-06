@@ -63,6 +63,31 @@ sendiri, penyimpangan ini bisa dihapus.
 module baru di `plugins/` (termasuk `identitymask` nanti) **wajib** ditambahkan ke sana,
 kalau tidak build Docker akan berbeda perilaku dari build lokal.
 
+### 2. `transports/bifrost-http/server/plugins.go` — registrasi plugin fork
+
+**Tanggal:** 2026-08-06
+**Ukuran:** +2 import, +2 case, +2 blok registrasi
+
+File ini mendaftarkan plugin fork ke dalam server bifrost-http:
+- `identitymask` — masks upstream provider identity dari response publik `/v1/*`
+- `systemguard` — injects system guard prompt untuk request dengan Virtual Key
+
+Keduanya menggunakan placement `pre_builtin` supaya post-hook jalannya terakhir
+(sebelum data ke wire). Registrasi mengikuti pola yang sama dengan plugin bawaan
+lainnya (telemetry, governance, dll).
+
+Saat backport, jika upstream menambah/mengubah case di `loadBuiltinPlugin`, kita perlu
+merge manual. Tapi karena kita menambah di akhir switch dan akhir `loadBuiltinPlugins`,
+kemungkinan konflik rendah.
+
+### 3. `transports/Dockerfile.local` — tambah `systemguard` ke `go work use`
+
+**Tanggal:** 2026-08-06
+**Ukuran:** +1 baris
+
+Sama seperti #1 — `plugins/systemguard` perlu didaftarkan di `go work use` agar
+perubahan lokal ter-compile ke image Docker.
+
 ## Penambahan (bukan penyimpangan)
 
 | Path | Isi |
